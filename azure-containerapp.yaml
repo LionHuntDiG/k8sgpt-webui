@@ -1,0 +1,204 @@
+# Azure Container Apps Deployment Configuration
+# Deploy using: az containerapp create -f azure-containerapp.yaml
+
+# Backend Container App
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8sgpt-backend
+  namespace: k8sgpt-webui
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: k8sgpt-backend
+  template:
+    metadata:
+      labels:
+        app: k8sgpt-backend
+    spec:
+      serviceAccountName: k8sgpt-sa
+      containers:
+      - name: backend
+        image: <YOUR-ACR-NAME>.azurecr.io/k8sgpt-backend:latest
+        ports:
+        - containerPort: 8000
+          protocol: TCP
+        env:
+        - name: PORT
+          value: "8000"
+        - name: ENV
+          value: "production"
+        - name: CORS_ORIGINS
+          value: "https://<YOUR-FRONTEND-URL>.azurecontainerapps.io"
+        - name: K8S_SERVICE_ACCOUNT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: k8sgpt-secrets
+              key: k8s-token
+        - name: K8S_CLUSTER_URL
+          valueFrom:
+            configMapKeyRef:
+              name: k8sgpt-config
+              key: cluster-url
+        - name: AZURE_OPENAI_KEY
+          valueFrom:
+            secretKeyRef:
+              name: k8sgpt-secrets
+              key: azure-openai-key
+        - name: AZURE_OPENAI_ENDPOINT
+          valueFrom:
+            secretKeyRef:
+              name: k8sgpt-secrets
+              key: azure-openai-endpoint
+        - name: AZURE_OPENAI_DEPLOYMENT
+          value: "gpt-4"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8sgpt-backend
+  namespace: k8sgpt-webui
+spec:
+  type: ClusterIP
+  selector:
+    app: k8sgpt-backend
+  ports:
+  - port: 8000
+    targetPort: 8000
+    protocol: TCP
+---
+# Frontend Container App
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8sgpt-frontend
+  namespace: k8sgpt-webui
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: k8sgpt-frontend
+  template:
+    metadata:
+      labels:
+        app: k8sgpt-frontend
+    spec:
+      containers:
+      - name: frontend
+        image: <YOUR-ACR-NAME>.azurecr.io/k8sgpt-frontend:latest
+        ports:
+        - containerPort: 80
+          protocol: TCP
+        env:
+        - name: VITE_API_URL
+          value: "https://<YOUR-BACKEND-URL>.azurecontainerapps.io"
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8sgpt-frontend
+  namespace: k8sgpt-webui
+spec:
+  type: LoadBalancer
+  selector:
+    app: k8sgpt-frontend
+  ports:
+  - port: 80
+    targetPort: 80
+    protocol: TCP
+---
+# Service Account for K8s Access
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8sgpt-sa
+  namespace: k8sgpt-webui
+---
+# ClusterRole for read-only access
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8sgpt-reader
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "nodes", "namespaces", "events", "configmaps", "persistentvolumes", "persistentvolumeclaims"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["batch"]
+  resources: ["jobs", "cronjobs"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses", "networkpolicies"]
+  verbs: ["get", "list", "watch"]
+---
+# ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8sgpt-reader-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8sgpt-reader
+subjects:
+- kind: ServiceAccount
+  name: k8sgpt-sa
+  namespace: k8sgpt-webui
+---
+# ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8sgpt-config
+  namespace: k8sgpt-webui
+data:
+  cluster-url: "https://YOUR-AKS-CLUSTER.region.azmk8s.io:443"
+---
+# Secret (Create this separately with actual values)
+# kubectl create secret generic k8sgpt-secrets \
+#   --from-literal=k8s-token=<TOKEN> \
+#   --from-literal=azure-openai-key=<KEY> \
+#   --from-literal=azure-openai-endpoint=<ENDPOINT> \
+#   -n k8sgpt-webui
